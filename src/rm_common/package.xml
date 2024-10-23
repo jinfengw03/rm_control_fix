@@ -2,19 +2,19 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>rm_common</name>
-  <version>0.0.0</version>
-  <description>TODO: Package description</description>
-  <maintainer email="2409602366@qq.com">stardust</maintainer>
-  <license>BSD</license>
+  <version>0.1.0</version>
+  <description>Common math utilities and signal/IMU filters for rm_control_fix.</description>
+  <maintainer email="jinfeng.wang25@gmail.com">Jinfeng Wang</maintainer>
+  <license>BSD-3-Clause</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+
   <depend>rclcpp</depend>
-  <depend>realtime_tools</depend>
   <depend>rclcpp_components</depend>
-  <depend>sensor_msgs</depend>
+  <depend>realtime_tools</depend>
   <depend>rm_msgs</depend>
-  <depend>xmlrpcpp</depend>
-  <depend>hardware_interface</depend>
+  <depend>sensor_msgs</depend>
+
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 
