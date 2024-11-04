@@ -1,0 +1,4 @@
+rm_dbus:
+  ros__parameters:
+    serial_port: "/dev/usbDbus"
+    publish_rate: 60.0
