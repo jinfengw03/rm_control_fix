@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="rm_robot">
+  <ros2_control name="RMHardware" type="system">
+    <hardware>
+      <plugin>rm_hardware_interface/RMHardwareInterface</plugin>
+      <param name="can_buses">can0,can1</param>
+      <param name="thread_priority">95</param>
+      <param name="mock_mode">false</param>
+    </hardware>
+
+    <joint name="right_front_wheel_joint">
+      <command_interface name="effort"/>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+      <state_interface name="effort"/>
+      <param name="bus">can0</param>
+      <param name="can_id">0x201</param>
+      <param name="actuator_type">rm_3508</param>
+      <param name="lp_cutoff_frequency">150.0</param>
+      <param name="offset">0.0</param>
+      <param name="need_calibration">false</param>
+    </joint>
+
+    <sensor name="gimbal_imu">
+      <state_interface name="orientation.x"/>
+      <state_interface name="orientation.y"/>
+      <state_interface name="orientation.z"/>
+      <state_interface name="orientation.w"/>
+      <state_interface name="angular_velocity.x"/>
+      <state_interface name="angular_velocity.y"/>
+      <state_interface name="angular_velocity.z"/>
+      <state_interface name="linear_acceleration.x"/>
+      <state_interface name="linear_acceleration.y"/>
+      <state_interface name="linear_acceleration.z"/>
+      <state_interface name="temperature"/>
+      <param name="sensor_type">imu</param>
+      <param name="frame_id">gimbal_imu</param>
+      <param name="bus">can1</param>
+      <param name="can_id">0x300</param>
+      <param name="angular_vel_coeff">0.0010652644</param>
+      <param name="accel_coeff">0.0017944335</param>
+      <param name="temp_coeff">0.125</param>
+      <param name="temp_offset">23.0</param>
+      <param name="do_bias_estimation">false</param>
+      <param name="do_adaptive_gain">true</param>
+      <param name="gain_acc">0.0003</param>
+    </sensor>
+
+    <sensor name="front_tof">
+      <state_interface name="distance"/>
+      <state_interface name="strength"/>
+      <param name="sensor_type">tof</param>
+      <param name="bus">can1</param>
+      <param name="can_id">0x280</param>
+    </sensor>
+
+    <gpio name="front_lamp">
+      <command_interface name="command"/>
+      <state_interface name="state"/>
+      <param name="pin">245</param>
+      <param name="direction">out</param>
+    </gpio>
+  </ros2_control>
+</robot>
