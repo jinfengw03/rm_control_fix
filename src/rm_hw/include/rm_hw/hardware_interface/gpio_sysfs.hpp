@@ -27,7 +27,7 @@ inline bool setSysfsGpioDirection(
   const std::string & sysfs_root = "/sys/class/gpio")
 {
   const std::string file = sysfs_root + "/gpio" + std::to_string(pin) + "/direction";
-  const int fd = ::open(file.c_str(), O_WRONLY);
+  const int fd = ::open(file.c_str(), O_WRONLY | O_TRUNC);
   if (fd < 0) {
     return false;
   }
