@@ -13,7 +13,7 @@ flowchart LR
     Filters[rm_common<br/>LPF + IMU Complementary Filter] --> HI
     HI <-->|ros2_control| Ctrl
     HI -->|/actuator_states| Mon[Telemetry / Diagnostics]
-    Srv[/enable_imu_trigger/] --> HI
+    Srv["/enable_imu_trigger"] --> HI
 ```
 
 ## Packages
@@ -26,13 +26,21 @@ flowchart LR
 | [rm_hw](src/rm_hw) | Pure CAN protocol codecs, `SocketCAN` receiver thread, `CanBus`, and sysfs `GpioManager` |
 | [rm_hardware_interface](src/rm_hardware_interface) | `ros2_control` `SystemInterface` plugin wrapping `rm_hw` for joints, IMUs, ToF sensors, and GPIOs |
 
-## Key Fixes Over the Initial Draft
+## Hardware & Interface Overview
 
-- **Workspace & packaging**: Removed the vendored `src/ros2_control/` snapshot, empty stub headers, and ROS 1 `xmlrpcpp` dependencies; fixed `CMakeLists.txt` include installs, C++17 builds, and package metadata.
-- **`rm_common`**: Fixed the stray early `return` and flipped `out_[1]` sign in the Butterworth low-pass filter, removed `1 / tan(0)` initialization, decoupled filters from `rclcpp::Node`, and added a self-contained complementary IMU filter.
-- **`rm_dbus`**: Fixed `termios2` flags for true `100000 8E1`, moved `fd` validation before `ioctl`, switched `::read()` to signed `ssize_t` with full 18-byte framing, and implemented `DBusNode` with config and launch files.
-- **`rm_hw`**: Fixed `CanBus` member initialization order and the broken `if/else if` nesting that skipped Cheetah, IMU, and ToF frames; fixed `8192`-count encoder wraparound; replaced raw `pthread_t` busy-waiting with `std::atomic` + `std::thread`; fixed the GPIO `*value` pointer bug and `close(-1)`.
-- **`rm_hardware_interface`**: Completed `on_init`, `on_configure`, `on_cleanup`, `on_activate`, `on_deactivate`, `read`, and `write` for joints, IMUs, ToF sensors, and GPIOs, plus `ActuatorState` telemetry, `EnableImuTrigger` service, and `mock_mode` support.
+Supported hardware and protocols:
+
+- **RoboMaster motors (`rm_3508`, `rm_6020`, `rm_2006`)**: Feedback on `0x201`–`0x208` with 8192-count multi-turn tracking and velocity low-pass filtering; big-endian current commands on `0x200` / `0x1FF` clamped per [actuator_coefficient.yaml](src/rm_hw/config/actuator_coefficient.yaml).
+- **MIT Cheetah actuators**: Feedback on `0x000` (motor ID in byte 0) and packed 8-byte position/velocity/torque frames.
+- **CAN IMU & ToF sensors**: Little-endian gyro/accelerometer frames with 11-bit signed temperature and camera trigger bits fed into a complementary attitude filter; ToF distance and signal strength decoding.
+- **Sysfs GPIO**: Digital input/output via `/sys/class/gpio`.
+- **DJI DR16/DBUS**: `100000` baud `8E1` serial link unpacked into normalized sticks, switches, mouse, keyboard flags, and wheel on `/dbus_data`.
+
+`rm_hardware_interface` maps the upstream ROS 1 `RobotHW` design onto ROS 2 `hardware_interface::SystemInterface`, replacing `XmlRpc` configuration with URDF `<ros2_control>` parameters:
+
+- **Exported state interfaces**: Joint `position`, `velocity`, `effort`; IMU `orientation.{x,y,z,w}`, `angular_velocity.{x,y,z}`, `linear_acceleration.{x,y,z}`, `temperature`; ToF `distance`, `strength`; GPIO `state`.
+- **Exported command interfaces**: Joint `effort` (plus `position` / `velocity` when declared in URDF) and output GPIO `command`.
+- **Fault handling & telemetry**: Actuators are marked halted when feedback age exceeds `0.1 s` or temperature exceeds `99 °C` (skipping TX updates and clearing velocity/effort state). Joint commands reset each cycle, `on_deactivate()` sends zero-effort frames, `/actuator_states` publishes at 100 Hz, and `/enable_imu_trigger` toggles IMU trigger frames over CAN.
 
 ## Build & Run (ROS 2 Humble)
 
@@ -40,14 +48,18 @@ flowchart LR
 export ROS_DISTRO=humble
 source /opt/ros/${ROS_DISTRO}/setup.bash
 
-mkdir -p ~/ros2_ws/src
-cd ~/ros2_ws/src
 git clone https://github.com/jinfengw03/rm_control_fix.git
+cd rm_control_fix
 
-cd ~/ros2_ws
 rosdep install --from-paths src --ignore-src -r -y
 colcon build
 source install/setup.bash
+```
+
+Bring up SocketCAN (1 Mbps) before launching against physical actuators:
+
+```bash
+sudo ip link set can0 up type can bitrate 1000000
 ```
 
 Launch the DBUS node:
