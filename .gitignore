@@ -1,0 +1,26 @@
+# ROS 2 / colcon build artifacts
+build/
+install/
+log/
+
+# Python / pytest
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Standalone host test builds
+tests/build/
+
+# IDE / editors
+.vscode/
+.idea/
+.clangd/
+compile_commands.json
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,143 +1,172 @@
+/*******************************************************************************
+ * BSD 3-Clause License
+ *
+ * Copyright (c) 2021, Qiayuan Liao
+ * Copyright (c) 2024, Jinfeng Wang
+ * All rights reserved.
+ *******************************************************************************/
+
 #include "rm_hw/hardware_interface/socketcan.hpp"
-#include <sys/socket.h>
+
+#include <cerrno>
+#include <cstring>
+#include <pthread.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <utility>
-#include <rclcpp/rclcpp.hpp>
 
 namespace can
 {
-/* ref:
- * https://github.com/JCube001/socketcan-demo
- * http://blog.mbedded.ninja/programming/operating-systems/linux/how-to-use-socketcan-with-c-in-linux
- * https://github.com/linux-can/can-utils/blob/master/candump.c
- */
-    SocketCAN::SocketCAN(rclcpp::Clock::SharedPtr clock_, rclcpp::Logger logger_) : logger_(logger_), clock_(clock_){}
-    SocketCAN::~SocketCAN()
-    {
-        if (this->is_open())
-            this->close();
+SocketCAN::SocketCAN(rclcpp::Clock::SharedPtr clock, rclcpp::Logger logger)
+: logger_(std::move(logger)), clock_(std::move(clock))
+{
+}
+
+SocketCAN::~SocketCAN()
+{
+  close();
+}
+
+bool SocketCAN::open(
+  const std::string & interface,
+  std::function<void(const can_frame & frame)> handler,
+  int thread_priority)
+{
+  close();
+
+  if (interface.empty() || interface.size() >= IFNAMSIZ) {
+    RCLCPP_ERROR(logger_, "Invalid CAN interface name: '%s'", interface.c_str());
+    return false;
+  }
+
+  reception_handler_ = std::move(handler);
+  sock_fd_ = ::socket(PF_CAN, SOCK_RAW, CAN_RAW);
+  if (sock_fd_ == -1) {
+    RCLCPP_ERROR(logger_, "Unable to create CAN socket: %s", std::strerror(errno));
+    return false;
+  }
+
+  std::memset(&interface_request_, 0, sizeof(interface_request_));
+  std::strncpy(interface_request_.ifr_name, interface.c_str(), IFNAMSIZ - 1);
+
+  if (::ioctl(sock_fd_, SIOCGIFINDEX, &interface_request_) == -1) {
+    RCLCPP_ERROR(
+      logger_, "Unable to select CAN interface %s: %s",
+      interface_request_.ifr_name, std::strerror(errno));
+    close();
+    return false;
+  }
+
+  std::memset(&address_, 0, sizeof(address_));
+  address_.can_family = AF_CAN;
+  address_.can_ifindex = interface_request_.ifr_ifindex;
+  if (::bind(sock_fd_, reinterpret_cast<struct sockaddr *>(&address_), sizeof(address_)) == -1) {
+    RCLCPP_ERROR(
+      logger_, "Failed to bind socket to %s: %s",
+      interface_request_.ifr_name, std::strerror(errno));
+    close();
+    return false;
+  }
+
+  if (!start_receiver_thread(thread_priority)) {
+    close();
+    return false;
+  }
+  return true;
+}
+
+void SocketCAN::close()
+{
+  terminate_receiver_thread_.store(true);
+  if (receiver_thread_.joinable()) {
+    receiver_thread_.join();
+  }
+  if (sock_fd_ != -1) {
+    ::close(sock_fd_);
+    sock_fd_ = -1;
+  }
+}
+
+bool SocketCAN::is_open() const
+{
+  return sock_fd_ != -1;
+}
+
+void SocketCAN::write(can_frame * frame) const
+{
+  if (frame == nullptr) {
+    return;
+  }
+  if (!is_open()) {
+    RCLCPP_ERROR_THROTTLE(
+      logger_, *clock_, 5000,
+      "Unable to write: Socket %s not open", interface_request_.ifr_name);
+    return;
+  }
+  if (::write(sock_fd_, frame, sizeof(can_frame)) == -1) {
+    RCLCPP_DEBUG_THROTTLE(
+      logger_, *clock_, 5000,
+      "Unable to write: %s tx buffer may be full (%s)",
+      interface_request_.ifr_name, std::strerror(errno));
+  }
+}
+
+void SocketCAN::receiver_loop()
+{
+  receiver_thread_running_.store(true);
+  can_frame rx_frame{};
+
+  while (!terminate_receiver_thread_.load()) {
+    fd_set descriptors;
+    FD_ZERO(&descriptors);
+    FD_SET(sock_fd_, &descriptors);
+
+    struct timeval timeout {};
+    timeout.tv_sec = 0;
+    timeout.tv_usec = 100000;  // 100 ms so shutdown returns promptly
+
+    const int rc = ::select(sock_fd_ + 1, &descriptors, nullptr, nullptr, &timeout);
+    if (rc <= 0) {
+      continue;
     }
 
-    bool SocketCAN::open(const std::string& interface, boost::function<void(const can_frame& frame)> handler,
-                         int thread_priority)
-    {
-        reception_handler_ = std::move(handler);
-        // Request a socket
-        sock_fd_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-        if (sock_fd_ == -1)
-        {
-            RCLCPP_ERROR(logger_,"Unable to create a CAN socket!");
-            return false;
-        }
-        char name[16] = {};  // avoid stringop-truncation
-        strncpy(name, interface.c_str(), interface.size());
-        strncpy(interface_request_.ifr_name, name, IFNAMSIZ);
-        // Get the index of the network interface
-        if (ioctl(sock_fd_, SIOCGIFINDEX, &interface_request_) == -1)
-        {
-            RCLCPP_ERROR(logger_, "Unable to select CAN interface %s: I/O control error", name);
-            // Invalidate unusable socket
-            close();
-            return false;
-        }
-        // Bind the socket to the network interface
-        address_.can_family = AF_CAN;
-        address_.can_ifindex = interface_request_.ifr_ifindex;
-        int rc = bind(sock_fd_, reinterpret_cast<struct sockaddr*>(&address_), sizeof(address_));
-        if (rc == -1)
-        {
-            RCLCPP_ERROR(logger_, "Failed to bind socket to %s network interface", name);
-            close();
-            return false;
-        }
-        // Start a separate, event-driven thread for frame reception
-        return start_receiver_thread(thread_priority);
+    const ssize_t len = ::read(sock_fd_, &rx_frame, sizeof(can_frame));
+    if (len != static_cast<ssize_t>(sizeof(can_frame))) {
+      continue;
     }
 
-    void SocketCAN::close()
-    {
-        terminate_receiver_thread_ = true;
-        while (receiver_thread_running_)
-            ;
-
-        if (!is_open())
-            return;
-        // Close the file descriptor for our socket
-        ::close(sock_fd_);
-        sock_fd_ = -1;
+    if (reception_handler_) {
+      reception_handler_(rx_frame);
     }
+  }
+  receiver_thread_running_.store(false);
+}
 
-    bool SocketCAN::is_open() const
-    {
-        return (sock_fd_ != -1);
+bool SocketCAN::start_receiver_thread(int thread_priority)
+{
+  terminate_receiver_thread_.store(false);
+  try {
+    receiver_thread_ = std::thread(&SocketCAN::receiver_loop, this);
+  } catch (const std::exception & ex) {
+    RCLCPP_ERROR(logger_, "Unable to start receiver thread: %s", ex.what());
+    return false;
+  }
+
+  if (thread_priority > 0) {
+    sched_param sched{};
+    sched.sched_priority = thread_priority;
+    const int rc = pthread_setschedparam(receiver_thread_.native_handle(), SCHED_FIFO, &sched);
+    if (rc != 0) {
+      RCLCPP_WARN(
+        logger_,
+        "Failed to set SCHED_FIFO priority %d on CAN receiver thread: %s",
+        thread_priority, std::strerror(rc));
     }
-
-    void SocketCAN::write(can_frame* frame) const
-    {
-        if (!is_open())
-        {
-            RCLCPP_ERROR_THROTTLE(logger_, *clock_, 5., "Unable to write: Socket %s not open", interface_request_.ifr_name);
-            return;
-        }
-        if (::write(sock_fd_, frame, sizeof(can_frame)) == -1)
-            RCLCPP_DEBUG_THROTTLE(logger_, *clock_, 5., "Unable to write: The %s tx buffer may be full", interface_request_.ifr_name);
-    }
-
-    static void* socketcan_receiver_thread(void* argv)
-    {
-        /*
-         * The first and only argument to this function
-         * is the pointer to the object, which started the thread.
-         */
-        auto* sock = (SocketCAN*)argv;
-        // Holds the set of descriptors, that 'select' shall monitor
-        fd_set descriptors;
-        // Highest file descriptor in set
-        int maxfd = sock->sock_fd_;
-        // How long 'select' shall wait before returning with timeout
-        struct timeval timeout
-                {
-                };
-        // Buffer to store incoming frame
-        can_frame rx_frame{};
-        // Run until termination signal received
-        sock->receiver_thread_running_ = true;
-        while (!sock->terminate_receiver_thread_)
-        {
-            timeout.tv_sec = 1.;  // Should be set each loop
-            // Clear descriptor set
-            FD_ZERO(&descriptors);
-            // Add socket descriptor
-            FD_SET(sock->sock_fd_, &descriptors);
-            // Wait until timeout or activity on any descriptor
-            if (select(maxfd + 1, &descriptors, nullptr, nullptr, &timeout))
-            {
-                size_t len = read(sock->sock_fd_, &rx_frame, CAN_MTU);
-                if (len < 0)
-                    continue;
-                if (sock->reception_handler_ != nullptr)
-                    sock->reception_handler_(rx_frame);
-            }
-        }
-        sock->receiver_thread_running_ = false;
-        return nullptr;
-    }
-
-    bool SocketCAN::start_receiver_thread(int thread_priority)
-    {
-        // Frame reception is accomplished in a separate, event-driven thread.
-        // See also: https://www.thegeekstuff.com/2012/04/create-threads-in-linux/
-        terminate_receiver_thread_ = false;
-        int rc = pthread_create(&receiver_thread_id_, nullptr, &socketcan_receiver_thread, this);
-        if (rc != 0)
-        {
-            RCLCPP_ERROR(logger_, "Unable to start receiver thread");
-            return false;
-        }
-        RCLCPP_INFO(logger_, "Successfully started receiver thread with ID %lu", receiver_thread_id_);
-        sched_param sched{ .sched_priority = thread_priority };
-        pthread_setschedparam(receiver_thread_id_, SCHED_FIFO, &sched);
-        return true;
-    }
-
+  }
+  RCLCPP_INFO(
+    logger_, "Started SocketCAN receiver thread for %s", interface_request_.ifr_name);
+  return true;
+}
 }  // namespace can
